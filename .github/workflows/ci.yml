@@ -262,7 +262,7 @@ jobs:
           else
             gh release create edge --prerelease --verify-tag --title "edge" --notes "$notes"
           fi
-          gh release upload edge dist/*.tar.gz dist/SHA256SUMS --clobber
+          gh release upload edge dist/*.tar.gz dist/*.a dist/SHA256SUMS --clobber
           # Drop assets this build did not produce (e.g. a removed target).
           gh release view edge --json assets -q '.assets[].name' | while read -r name; do
             if [[ ! -e "dist/$name" ]]; then
@@ -278,4 +278,4 @@ jobs:
             gh release create "$tag" --verify-tag --title "$tag" \
               --notes "coil-crypto $tag: \`coil-crypto-native-<triple>.tar.gz\` holds \`native/libcrypto.*\` (unpack it in the package root): the shared library and \`libcrypto.a\` for \`coil package --link-static crypto=native/libcrypto.a\`; \`libcrypto-<triple>.a\` is that static library alone, for a spool \`static_url\` (\`libcrypto-{target}.a\`); \`SHA256SUMS\` lists the archives, the \`.a\` assets and the libraries (for \`--dload-pin\`)."
           fi
-          gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
+          gh release upload "$tag" dist/*.tar.gz dist/*.a dist/SHA256SUMS --clobber
