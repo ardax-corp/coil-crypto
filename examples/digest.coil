@@ -1,0 +1,14 @@
+// Prints the SHA-256 of "abc" in hex: the package CI's AOT smoke test,
+// built with libcrypto linked in (`--link-static crypto=native/libcrypto.a`).
+use crypto::sha256;
+use bytes::to_hex;
+use io::{stdout, write};
+use string::to_bytes;
+
+fn main() {
+    let digest = match sha256(to_bytes("abc")) {
+        Result::Ok(d) => d,
+        Result::Err(_) => panic "sha256",
+    };
+    let _ = write(stdout(), to_bytes(to_hex(digest)));
+}
