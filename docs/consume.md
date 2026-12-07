@@ -45,6 +45,40 @@ use string::{to_bytes};
 let digest = sha256(to_bytes("hello"))?;
 ```
 
+## Link it into an executable
+
+`make` also writes `native/libcrypto.a`. Link it into an AOT executable and the app needs no `libcrypto.so` at run time:
+
+```bash
+coil package --root ../coil-crypto/src --allow-dload crypto --dload-trusted crypto \
+  --link-static crypto=../coil-crypto/native/libcrypto.a -o app main.coil
+```
+
+`libcrypto.a` is not cargo's staticlib as it is: that one carries its own copy of Rust std, which clashes with the coil runtime's at link time (duplicate `rust_eh_personality` and friends). `native/prelink.sh` pre-links it into one object whose only global symbols are the `coil_crypto_*` C API. Despite the name it has nothing to do with OpenSSL's `libcrypto`: coil links it by path, never with `-lcrypto`.
+
+## Prebuilt libraries
+
+Every green build of `main` replaces the assets of the [`edge` release](https://github.com/ardax-corp/coil-crypto/releases/tag/edge); a `v*` tag gets a release of its own with the same assets. Each covers five targets: `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-pc-windows-gnu`.
+
+| Asset | Holds |
+|-------|-------|
+| `coil-crypto-native-<triple>.tar.gz` | `native/libcrypto.{so,dylib}` or `native/libcrypto.dll`, and `native/libcrypto.a`. Unpack it in a checkout of this repo instead of running `make`. |
+| `libcrypto-<triple>.a` | The static library alone, for a spool `static_url`. |
+| `SHA256SUMS` | The sha256 of every asset and of each library inside the archives (for `--dload-pin`). |
+
+With spool, a `[[ffi.native]]` row in the consumer `coil.toml` links the prebuilt archive into native builds. `{target}` is the triple spool builds for, and `static_sha256` pins each target's archive (take the hashes from `SHA256SUMS`):
+
+```toml
+[[ffi.native]]
+name = "crypto"
+version = "0.1.0"
+path = "../coil-crypto/native"   # the shared library, for jit builds and spool test
+static_url = "https://github.com/ardax-corp/coil-crypto/releases/download/<tag>/libcrypto-{target}.a"
+static_sha256 = { x86_64-unknown-linux-gnu = "<sha256>", aarch64-apple-darwin = "<sha256>" }
+```
+
+A target missing from `static_sha256` fails the build and names the target. The `edge` assets are rebuilt on every push to `main`, so their hashes change with them: pin a tagged release, or expect to update the hashes when you move to a newer edge.
+
 ## Call it
 
 ```coil

@@ -63,24 +63,53 @@ jobs:
         working-directory: coil-crypto
         run: coil test --allow-dload crypto --dload-trusted crypto --ffi-search-path native --root "${{ steps.coil.outputs.stdlib }}"
 
+      - name: Build libcrypto.a
+        working-directory: coil-crypto/native
+        run: make static
+
+      # libcrypto.a linked into the executable (`--link-static`): no
+      # libcrypto.so beside it, and the duplicate Rust std of libcrypto and
+      # the coil runtime must not clash (native/prelink.sh).
+      - name: Package digest (static libcrypto)
+        working-directory: coil-crypto
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/pkg-static"
+          mkdir -p "$app"
+          coil package --allow-dload crypto --dload-trusted crypto \
+            --root src --root "${{ steps.coil.outputs.stdlib }}" \
+            --link-static crypto=native/libcrypto.a -o "$app/digest" examples/digest.coil
+          if ldd "$app/digest" | grep -q libcrypto; then
+            echo "the static digest still links libcrypto.so" >&2
+            exit 1
+          fi
+          out=$(cd "$RUNNER_TEMP" && "$app/digest")
+          echo "$out"
+          test "$out" = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
       # The library CI built and tested, as the edge / release asset (the
-      # `publish` job below).
+      # `publish` job below): the archive, and libcrypto.a on its own for a
+      # spool `static_url` (`libcrypto-{target}.a`).
       - name: Package native library
         working-directory: coil-crypto
         run: |
           mkdir -p dist/pkg/native
-          cp native/libcrypto.so dist/pkg/native/
+          cp native/libcrypto.so native/libcrypto.a dist/pkg/native/
           tar -C dist/pkg -czf dist/coil-crypto-native-x86_64-unknown-linux-gnu.tar.gz native
+          cp native/libcrypto.a dist/libcrypto-x86_64-unknown-linux-gnu.a
 
       - uses: actions/upload-artifact@v4
         with:
           name: native-x86_64-unknown-linux-gnu
-          path: coil-crypto/dist/*.tar.gz
+          path: |
+            coil-crypto/dist/*.tar.gz
+            coil-crypto/dist/*.a
           if-no-files-found: error
           retention-days: 7
 
-  # macOS and Windows builds of the native library, for the edge / release
-  # assets only: pull requests build and test on Linux alone.
+  # macOS, Windows, Linux ARM64 and musl builds of the native library, for
+  # the edge / release assets only: pull requests build and test on Linux
+  # x86-64 alone.
   native-release:
     name: native (${{ matrix.id }})
     if: github.event_name == 'push'
@@ -96,6 +125,14 @@ jobs:
             triple: x86_64-pc-windows-gnu
             os: windows-latest
             windows: true
+          - id: linux-arm64
+            triple: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          # Built inside Alpine, for musl hosts (spool ships a musl build).
+          - id: linux-musl
+            triple: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            musl: true
     steps:
       - uses: actions/checkout@v4
 
@@ -111,13 +148,26 @@ jobs:
             mingw-w64-x86_64-toolchain
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.musl }}
         with:
           toolchain: ${{ matrix.windows && 'stable-x86_64-pc-windows-gnu' || 'stable' }}
 
       - name: Build
-        if: ${{ !matrix.windows }}
+        if: ${{ !matrix.windows && !matrix.musl }}
         working-directory: native
         run: make artifact
+
+      # A musl cdylib needs `-crt-static`; the static library is what musl
+      # hosts link (spool's musl build).
+      - name: Build (musl / Alpine)
+        if: matrix.musl
+        run: |
+          docker run --rm -v "$PWD":/src -w /src/native alpine:3.21 sh -c '
+            set -eu
+            apk add --no-cache build-base binutils cargo rust make
+            RUSTFLAGS="-C target-feature=-crt-static" make artifact
+          '
+          sudo chown -R "$(id -u):$(id -g)" .
 
       - name: Build (Windows gnu)
         if: matrix.windows
@@ -133,27 +183,33 @@ jobs:
         run: |
           set -euo pipefail
           lib=""
-          for f in native/libcrypto.dylib native/libcrypto.dll native/crypto.dll; do
+          for f in native/libcrypto.so native/libcrypto.dylib native/libcrypto.dll native/crypto.dll; do
             if [ -f "$f" ]; then lib="$f"; fi
           done
           test -n "$lib"
+          test -f native/libcrypto.a
           mkdir -p dist/pkg/native
-          cp "$lib" dist/pkg/native/
+          cp "$lib" native/libcrypto.a dist/pkg/native/
           tar -C dist/pkg -czf "dist/coil-crypto-native-${{ matrix.triple }}.tar.gz" native
+          cp native/libcrypto.a "dist/libcrypto-${{ matrix.triple }}.a"
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.triple }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.a
           if-no-files-found: error
           retention-days: 7
 
-  # The native library of every target (Linux from `test`, macOS and
-  # Windows from `native-release`), once all of CI is green: a push to main
+  # The native library of every target (Linux x86-64 gnu from `test`, the
+  # rest from `native-release`), once all of CI is green: a push to main
   # replaces the rolling `edge` pre-release, a v* tag gets a release of its
-  # own. Each archive unpacks `native/libcrypto.*` into a coil-crypto
-  # checkout; SHA256SUMS also lists each library for `--dload-pin`.
+  # own. Each archive unpacks `native/libcrypto.*` (the shared library and
+  # libcrypto.a) into a coil-crypto checkout; `libcrypto-<triple>.a` is the
+  # static library alone, for a spool `static_url`. SHA256SUMS lists the
+  # archives, the `.a` assets and each library (for `--dload-pin`).
   publish:
     name: publish (${{ github.ref_type == 'tag' && github.ref_name || 'edge' }})
     needs: [test, native-release]
@@ -176,7 +232,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          sha256sum -- *.tar.gz > SHA256SUMS
+          sha256sum -- *.tar.gz *.a > SHA256SUMS
           for a in *.tar.gz; do
             d="$(mktemp -d)"
             tar -C "$d" -xzf "$a"
@@ -195,7 +251,7 @@ jobs:
           Built: $(date -u '+%Y-%m-%d %H:%M UTC')
 
           Not a stable release: the archives and this tag are replaced on every build.
-          \`coil-crypto-native-<triple>.tar.gz\` holds \`native/libcrypto.*\` (unpack it in the package root); \`SHA256SUMS\` lists the archives and the libraries (for \`--dload-pin\`)."
+          \`coil-crypto-native-<triple>.tar.gz\` holds \`native/libcrypto.*\` (unpack it in the package root): the shared library and \`libcrypto.a\` for \`coil package --link-static crypto=native/libcrypto.a\`; \`libcrypto-<triple>.a\` is that static library alone, for a spool \`static_url\` (\`libcrypto-{target}.a\`); \`SHA256SUMS\` lists the archives, the \`.a\` assets and the libraries (for \`--dload-pin\`)."
           if gh release view edge >/dev/null 2>&1; then
             gh release edit edge --prerelease --title "edge" --notes "$notes"
           else
@@ -215,6 +271,6 @@ jobs:
           tag="$GITHUB_REF_NAME"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --verify-tag --title "$tag" \
-              --notes "coil-crypto $tag: \`coil-crypto-native-<triple>.tar.gz\` holds \`native/libcrypto.*\` (unpack it in the package root); \`SHA256SUMS\` lists the archives and the libraries (for \`--dload-pin\`)."
+              --notes "coil-crypto $tag: \`coil-crypto-native-<triple>.tar.gz\` holds \`native/libcrypto.*\` (unpack it in the package root): the shared library and \`libcrypto.a\` for \`coil package --link-static crypto=native/libcrypto.a\`; \`libcrypto-<triple>.a\` is that static library alone, for a spool \`static_url\` (\`libcrypto-{target}.a\`); \`SHA256SUMS\` lists the archives, the \`.a\` assets and the libraries (for \`--dload-pin\`)."
           fi
           gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
