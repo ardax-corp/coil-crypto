@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  # Runs the whole release matrix on any branch (no publish), to check a
+  # change to the native build before it reaches main.
+  workflow_dispatch:
 
 # A new push to a pull request cancels that PR's older runs. Runs on the
 # default branch are never cancelled once started.
@@ -112,7 +115,7 @@ jobs:
   # x86-64 alone.
   native-release:
     name: native (${{ matrix.id }})
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -162,7 +165,9 @@ jobs:
       - name: Build (musl / Alpine)
         if: matrix.musl
         run: |
-          docker run --rm -v "$PWD":/src -w /src/native alpine:3.21 sh -c '
+          # 3.22: its Rust (1.87) reads the edition-2024 manifests of current
+          # RustCrypto releases; 3.21's 1.83 cannot.
+          docker run --rm -v "$PWD":/src -w /src/native alpine:3.22 sh -c '
             set -eu
             apk add --no-cache build-base binutils cargo rust make
             RUSTFLAGS="-C target-feature=-crt-static" make artifact
