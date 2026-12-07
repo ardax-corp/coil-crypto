@@ -32,6 +32,13 @@ case "$(uname -s)" in
     cc -r -nostdlib -Wl,-exported_symbols_list,"$tmp/syms" \
       -Wl,-all_load "$in" -o "$tmp/crypto.o"
     ;;
+  MINGW*|MSYS*|CYGWIN*)
+    # Two crates (windows-link versions) can carry the same raw-dylib import
+    # stub (bcryptprimitives.dll's ProcessPrng); the stubs are identical, so
+    # the first one is kept.
+    ld -r --whole-archive --allow-multiple-definition "$in" -o "$tmp/all.o"
+    objcopy --keep-global-symbols="$tmp/syms" "$tmp/all.o" "$tmp/crypto.o"
+    ;;
   *)
     ld -r --whole-archive "$in" -o "$tmp/all.o"
     objcopy --keep-global-symbols="$tmp/syms" "$tmp/all.o" "$tmp/crypto.o"
