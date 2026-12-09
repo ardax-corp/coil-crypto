@@ -49,7 +49,7 @@ make          # native/libcrypto.{so,dylib,dll} and native/libcrypto.a
 make test     # cargo test in native/
 ```
 
-Prebuilt libraries for Linux (x86-64 glibc and musl, ARM64), macOS ARM64 and Windows (gnu) are on the [`edge` release](https://github.com/ardax-corp/coil-crypto/releases/tag/edge): see [docs/consume.md](docs/consume.md#prebuilt-libraries).
+Prebuilt libraries for Linux (x86-64 glibc and musl, ARM64), macOS (ARM64 and Intel x86-64) and Windows (gnu) are on the [`edge` release](https://github.com/ardax-corp/coil-crypto/releases/tag/edge): see [docs/consume.md](docs/consume.md#prebuilt-libraries).
 
 Or:
 
