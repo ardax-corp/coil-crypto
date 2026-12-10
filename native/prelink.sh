@@ -16,6 +16,7 @@ set -eu
 in="${1:-target/release/libcrypto.a}"
 out="${2:-libcrypto.a}"
 tmp="$(mktemp -d)"
+: > "$tmp/stubs"
 trap 'rm -rf "$tmp"' EXIT
 
 [ -f "$in" ] || { echo "prelink: $in not found (cargo build --release first)" >&2; exit 1; }
@@ -33,10 +34,27 @@ case "$(uname -s)" in
       -Wl,-all_load "$in" -o "$tmp/crypto.o"
     ;;
   MINGW*|MSYS*|CYGWIN*)
-    # Two crates (windows-link versions) can carry the same raw-dylib import
-    # stub (bcryptprimitives.dll's ProcessPrng); the stubs are identical, so
-    # the first one is kept.
-    ld -r --whole-archive --allow-multiple-definition "$in" -o "$tmp/all.o"
+    # Rust std and windows-link import some functions by raw-dylib stub
+    # (ProcessPrng from bcryptprimitives.dll): archive members of .idata
+    # sections, a head, one per function and a tail, that the final link
+    # must lay out in that order. Folded into one object they lose it, and
+    # the function drops out of its DLL's import table (its slot is never
+    # patched; the first call crashes). So those members (found by their
+    # sections: member names differ between toolchains) stay as they are,
+    # beside the pre-linked rest, which keeps its references to them. Two
+    # crates can carry the same stub under one member name; the copies are
+    # identical, so one is kept.
+    mkdir "$tmp/imports"
+    objdump -h "$in" | awk '
+      / file format / { m = $1; sub(/:$/, "", m) }
+      $2 ~ /^\.idata\$/ && !seen[m]++ { print m }' > "$tmp/stubs"
+    echo "prelink: $(wc -l < "$tmp/stubs" | tr -d ' ') raw-dylib import members kept apart"
+    cp "$in" "$tmp/rest.a"
+    while IFS= read -r m; do
+      (cd "$tmp/imports" && ar x "$tmp/rest.a" "$m")
+      while ar t "$tmp/rest.a" | grep -qxF "$m"; do ar d "$tmp/rest.a" "$m"; done
+    done < "$tmp/stubs"
+    ld -r --whole-archive --allow-multiple-definition "$tmp/rest.a" -o "$tmp/all.o"
     objcopy --keep-global-symbols="$tmp/syms" "$tmp/all.o" "$tmp/crypto.o"
     ;;
   *)
@@ -47,4 +65,8 @@ esac
 
 rm -f "$out"
 ar rcs "$out" "$tmp/crypto.o"
+if [ -s "$tmp/stubs" ]; then
+  while IFS= read -r m; do ar q "$out" "$tmp/imports/$m"; done < "$tmp/stubs"
+  ar s "$out"
+fi
 echo "prelink: $out ($(wc -l < "$tmp/syms" | tr -d ' ') coil_crypto_* symbols)"
